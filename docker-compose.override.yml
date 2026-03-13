@@ -1,0 +1,104 @@
+# docker-compose.override.yml
+# Development-specific overrides
+# Automatically loaded by docker-compose alongside docker-compose.yml
+
+version: '3.8'
+
+services:
+  backend:
+    # Development command with auto-reload
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --log-level debug
+    
+    # Additional dev environment variables
+    environment:
+      PYTHONUNBUFFERED: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    
+    # Mount source code for hot reload
+    volumes:
+      - ./backend:/app:cached  # :cached for better macOS performance
+      - backend_dev_cache:/app/__pycache__
+      - backend_dev_cache:/app/.pytest_cache
+    
+    # Expose debugger port
+    ports:
+      - "8000:8000"
+      - "5678:5678"  # Python debugger (debugpy)
+
+  celery:
+    # Development command with watchdog for auto-reload
+    command: >
+      sh -c "pip install watchdog &&
+             watchmedo auto-restart -d /app -p '*.py' --recursive -- 
+             celery -A app.workers.celery_app worker --loglevel=debug --concurrency=1"
+    
+    environment:
+      PYTHONUNBUFFERED: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    
+    volumes:
+      - ./backend:/app:cached
+
+  frontend:
+    # Development command
+    command: npm run dev
+    
+    # Additional dev environment variables
+    environment:
+      NODE_ENV: development
+      NEXT_TELEMETRY_DISABLED: 1
+    
+    # Mount source code for hot reload
+    volumes:
+      - ./frontend:/app:cached
+      - /app/node_modules
+      - /app/.next
+      - frontend_dev_cache:/app/.next/cache
+    
+    # Faster refresh on file changes
+    stdin_open: true
+    tty: true
+
+  # Optional: PgAdmin for database management
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: agentforge-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: dev@agentforge.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      - postgres
+    networks:
+      - agentforge-network
+    restart: unless-stopped
+    profiles:
+      - dev-tools
+
+  # Optional: Redis Commander for Redis management
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: agentforge-redis-commander
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    networks:
+      - agentforge-network
+    restart: unless-stopped
+    profiles:
+      - dev-tools
+
+volumes:
+  backend_dev_cache:
+    driver: local
+  frontend_dev_cache:
+    driver: local
+  pgadmin_data:
+    driver: local

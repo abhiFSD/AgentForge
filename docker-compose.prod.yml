@@ -1,0 +1,134 @@
+# Production Docker Compose for AgentForge
+# Usage: docker-compose -f docker-compose.prod.yml up -d
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: happen-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: agentforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: agentforge
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentforge"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentforge
+
+  redis:
+    image: redis:7-alpine
+    container_name: happen-redis
+    restart: always
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentforge
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: happen-qdrant
+    restart: always
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - agentforge
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: happen-backend
+    restart: always
+    environment:
+      DATABASE_URL: postgresql://agentforge:${POSTGRES_PASSWORD:-changeme}@postgres:5432/agentforge
+      REDIS_URL: redis://redis:6379
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      JWT_SECRET_KEY: ${NEXTAUTH_SECRET}
+      JWT_ALGORITHM: HS256
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_REGION: ap-south-1
+      ENVIRONMENT: production
+      DEBUG: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    networks:
+      - agentforge
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://agentforge.com/api
+    container_name: happen-frontend
+    restart: always
+    environment:
+      API_URL: http://backend:8000
+      NEXT_PUBLIC_API_URL: https://agentforge.com/api
+      NEXTAUTH_URL: https://agentforge.com
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - agentforge
+
+  nginx:
+    image: nginx:alpine
+    container_name: happen-nginx
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - agentforge
+
+  certbot:
+    image: certbot/certbot
+    container_name: happen-certbot
+    volumes:
+      - ./certbot/conf:/etc/letsencrypt
+      - ./certbot/www:/var/www/certbot
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'"
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+
+networks:
+  agentforge:
+    driver: bridge
